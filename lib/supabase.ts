@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import * as FileSystem from 'expo-file-system';
 
 type Message = {
   id: string;
@@ -55,7 +56,65 @@ export async function sendTextMessage(roomId: string, authorId: string, text: st
   await writeLocalMessages([next, ...existing]);
 }
 
-export async function sendImageMessage(roomId: string, authorId: string, imageUrl: string): Promise<void> {
+export async function uploadImageToStorage(imageUri: string, roomId: string): Promise<string> {
+  if (!supabase) {
+    // Fallback to local storage
+    const filename = imageUri.split('/').pop() ?? `photo-${Date.now()}.jpg`;
+    const dest = `${FileSystem.cacheDirectory}${filename}`;
+    await FileSystem.copyAsync({ from: imageUri, to: dest });
+    return dest;
+  }
+
+  try {
+    // Create a unique filename
+    const fileExt = imageUri.split('.').pop() ?? 'jpg';
+    const fileName = `${roomId}/${Date.now()}-${Math.random().toString(36).slice(2)}.${fileExt}`;
+    
+    // Read the file as base64
+    const base64 = await FileSystem.readAsStringAsync(imageUri, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+    
+    // Convert base64 to Uint8Array for React Native
+    const byteCharacters = atob(base64);
+    const byteNumbers = new Array(byteCharacters.length);
+    for (let i = 0; i < byteCharacters.length; i++) {
+      byteNumbers[i] = byteCharacters.charCodeAt(i);
+    }
+    const byteArray = new Uint8Array(byteNumbers);
+    
+    // Upload to Supabase storage using Uint8Array directly
+    const { data, error } = await supabase.storage
+      .from('chat-images')
+      .upload(fileName, byteArray, {
+        contentType: 'image/jpeg',
+        upsert: false
+      });
+    
+    if (error) {
+      console.error('Upload error:', error);
+      throw error;
+    }
+    
+    // Get the public URL
+    const { data: urlData } = supabase.storage
+      .from('chat-images')
+      .getPublicUrl(fileName);
+    
+    return urlData.publicUrl;
+  } catch (error) {
+    console.error('Error uploading image:', error);
+    // Fallback to local storage
+    const filename = imageUri.split('/').pop() ?? `photo-${Date.now()}.jpg`;
+    const dest = `${FileSystem.cacheDirectory}${filename}`;
+    await FileSystem.copyAsync({ from: imageUri, to: dest });
+    return dest;
+  }
+}
+
+export async function sendImageMessage(roomId: string, authorId: string, imageUri: string): Promise<void> {
+  const imageUrl = await uploadImageToStorage(imageUri, roomId);
+  
   if (supabase) {
     await supabase.from('messages').insert({ room_id: roomId, author_id: authorId, image_url: imageUrl });
     return;
